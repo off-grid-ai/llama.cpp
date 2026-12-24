@@ -19,7 +19,7 @@ if ! git merge --no-edit "$TAG"; then
 fi
 
 cmake -B build-ogai-check -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=ON > /dev/null
-cmake --build build-ogai-check -j "$(nproc)" --target test-quantize-fns test-quantize-perf test-backend-ops llama-server
+cmake --build build-ogai-check -j "${JOBS:-$(nproc)}" --target test-quantize-fns test-quantize-perf test-backend-ops llama-server
 build-ogai-check/bin/test-quantize-fns
 build-ogai-check/bin/test-backend-ops test -b CPU -o MUL_MAT
 
