@@ -11,7 +11,7 @@ D=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURE
    -DCMAKE_INSTALL_NAME_DIR=@rpath -DCMAKE_BUILD_WITH_INSTALL_NAME_DIR=ON -DCMAKE_EXE_LINKER_FLAGS=-dynamiclib)
 # With ccache, a second build only compiles what changed.
 (( $+commands[ccache] )) && { for l in C CXX OBJC OBJCXX; do D+=(-DCMAKE_${l}_COMPILER_LAUNCHER=ccache); done; export CCACHE_SLOPPINESS=pch_defines,time_macros; } || true
-step(){ local n=$1; shift; "$@" > $n.log 2>&1 || { echo "FAILED $n"; grep -E "error|Error" -A3 $n.log | head -40; tail -n 15 $n.log; return 1; }; echo "ok $n $(date +%T)"; }
+step(){ local n=$1; shift; "$@" > $n.log 2>&1 || { echo "FAILED $n"; grep -E "error:|Undefined symbols|referenced from" -A3 $n.log | cut -c1-240 | head -60; tail -n 15 $n.log; return 1; }; echo "ok $n $(date +%T)"; }
 engine(){ local n=$1 src=$2 target=$3; shift 3; step $n-cfg cmake -S $src -B $n $D "-DCMAKE_C_FLAGS=$E" "-DCMAKE_CXX_FLAGS=$E" "$@" && step $n cmake --build $n --target $target -j $N; }
 step core-cfg cmake -S $R/ggml -B core $D "-DCMAKE_C_FLAGS=$F" "-DCMAKE_CXX_FLAGS=$F" -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX=$P
 step core cmake --build core -j $N; step core-install cmake --install core
