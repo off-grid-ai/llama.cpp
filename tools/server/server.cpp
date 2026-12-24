@@ -201,6 +201,13 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
     ctx_http.get ("/health",                   ex_wrapper(routes.get_health)); // public endpoint (no API key check)
     ctx_http.get ("/v1/health",                ex_wrapper(routes.get_health)); // public endpoint (no API key check)
     ctx_http.get ("/metrics",                  ex_wrapper(routes.get_metrics));
+    ctx_http.get ("/ran_on",                   ex_wrapper([](const server_http_req &) {
+        std::string ran(ggml_backend_ran_on(nullptr, 0) + 256, '\0');
+        ran.resize(std::min(ggml_backend_ran_on(ran.data(), ran.size()), ran.size() - 1));
+        auto res = std::make_unique<server_http_res>();
+        res->data = ran;
+        return res;
+    }));
     ctx_http.get ("/props",                    ex_wrapper(routes.get_props));
     ctx_http.post("/props",                    ex_wrapper(routes.post_props));
     ctx_http.get ("/models",                   ex_wrapper(routes.get_models));
