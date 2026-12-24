@@ -28,6 +28,18 @@
 #include <windows.h>
 #endif
 
+#include "ogai-engine-in-app.h"
+
+bool ogai_engine_stop(int port) {
+    std::lock_guard<std::mutex> lock(ogai::engine_mutex());
+    const auto it = ogai::engine_stops().find(port);
+    if (it == ogai::engine_stops().end()) {
+        return false;
+    }
+    it->second();
+    return true;
+}
+
 static std::function<void(int)> shutdown_handler;
 static std::atomic_flag is_terminating = ATOMIC_FLAG_INIT;
 
@@ -826,6 +838,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
         // this will unblock start_loop()
         ctx_server.terminate();
     };
+    const ogai::engine_running in_app(params.port, [handler = shutdown_handler]() { handler(0); });
 
     // start the HTTP server before downloading and loading the model to be able to serve /health and /models/sse requests
     if (!ctx_http.start()) {
@@ -1029,7 +1042,7 @@ int llama_server(int argc, char ** argv) {
     llama_backend_init();
     llama_numa_init(params.numa);
 
-    const int result = server_run(params, argc, argv, role, server_run_opts{});
+    const int result = server_run(params, argc, argv, role, server_run_opts{ /* install_signal_handlers */ !ogai::engine_in_app() });
     common_log_flush(common_log_main());
     return result;
 }
