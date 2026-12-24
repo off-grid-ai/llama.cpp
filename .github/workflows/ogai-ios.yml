@@ -11,7 +11,12 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    # Intel Macs: they build for iPhone just as well, and Apple silicon runners can take longer than GitHub's queue limit.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
       - name: Fetch the speech and picture engines
@@ -21,8 +26,8 @@ jobs:
           git fetch -q --depth 1 origin 43c763e8e1ea88b6fa50a0fa32d420c58ae027ff && git checkout -q FETCH_HEAD && git submodule update -q --init --depth 1
       - name: Build
         run: WHISPER_SRC=$PWD/../whisper SD_SRC=$PWD/../sd ogai/ios/build.sh out
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
-          name: ogaiebench-unsigned
+          name: ogaiebench-unsigned-${{ matrix.os }}
           path: out/ogaiebench-unsigned.zip
           compression-level: 0
