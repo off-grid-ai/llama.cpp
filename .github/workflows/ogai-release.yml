@@ -576,9 +576,16 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+          skip-decompress: true # the Windows archives are .zip files themselves
       - name: Create the release
         run: |
           cd dist
+          # Upstream's release merges the CPU archive (llama-server, CPU backends) into each backend's archive.
+          for f in llama-bin-win-vulkan-x64.zip llama-bin-win-cuda-12.4-x64.zip; do
+            d=$(mktemp -d); unzip -q llama-bin-win-cpu-x64.zip -d "$d"; unzip -qo "$f" -d "$d"
+            test -f "$d/llama-server.exe"; rm "$f"; (cd "$d" && zip -q -r -y "$OLDPWD/$f" .)
+          done
+          rm -f llama-ui.zip
           for f in llama-bin-win-*.zip; do mv "$f" "llama-${{ inputs.tag }}-${f#llama-}"; done
           ls -la
           cd ..
