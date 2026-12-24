@@ -26,6 +26,8 @@ cmake -B build-ogai-check -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=ON > /d
 cmake --build build-ogai-check -j "${JOBS:-$(nproc)}" --target test-quantize-fns test-quantize-perf test-backend-ops llama-server
 build-ogai-check/bin/test-quantize-fns
 build-ogai-check/bin/test-backend-ops test -b CPU -o MUL_MAT
+# The caller's own check (the nightly job: every engine built on this ggml, each doing one real job).
+if [ -n "${OGAI_EXTRA_CHECK:-}" ]; then ENGINE_SRC="$PWD" "$OGAI_EXTRA_CHECK"; fi
 trap - ERR
 
 N=1; while git ls-remote --exit-code --tags "$FORK" "$TAG-ogai$N" > /dev/null; do N=$((N + 1)); done
