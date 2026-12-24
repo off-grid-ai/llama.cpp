@@ -11,17 +11,22 @@ FORK=https://github.com/off-grid-ai/llama.cpp
 
 git fetch --quiet --tags https://github.com/ggml-org/llama.cpp master
 TAG=$(git tag --list 'b[0-9]*' --sort=-v:refname | awk '/^b[0-9]+$/ && !tag { tag = $0 } END { print tag }')
-if git merge-base --is-ancestor "$TAG" HEAD; then echo "Already on $TAG"; exit 0; fi
+released() { gh release list -R off-grid-ai/llama.cpp --limit 50 --json tagName -q '.[].tagName' | grep -q "^$TAG-ogai"; }
+if git merge-base --is-ancestor "$TAG" HEAD && released; then echo "Already on $TAG, released"; exit 0; fi
 echo "Merging $TAG"
+START=$(git rev-parse HEAD)
 if ! git merge --no-edit "$TAG"; then
   echo 'Conflicts, to resolve by hand:' >&2; git diff --name-only --diff-filter=U >&2
   git merge --abort; exit 1
 fi
 
+# A failed build or test undoes the local merge, so the next run tries again instead of calling it done.
+trap 'echo "Build or test failed on $TAG: merge undone, nothing published" >&2; git reset --quiet --hard "$START"' ERR
 cmake -B build-ogai-check -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=ON > /dev/null
 cmake --build build-ogai-check -j "${JOBS:-$(nproc)}" --target test-quantize-fns test-quantize-perf test-backend-ops llama-server
 build-ogai-check/bin/test-quantize-fns
 build-ogai-check/bin/test-backend-ops test -b CPU -o MUL_MAT
+trap - ERR
 
 N=1; while git ls-remote --exit-code --tags "$FORK" "$TAG-ogai$N" > /dev/null; do N=$((N + 1)); done
 NEW="$TAG-ogai$N"
