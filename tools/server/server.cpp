@@ -761,6 +761,15 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
 //
 
 static int server_run_instance(common_params & params, server_role & role, common_models_handler & models_handler, const server_run_opts & opts) {
+    // Whoever starts us can insist on the GPU, so a missing one is an error and not a quiet switch to the CPU.
+    const char * require_gpu = std::getenv("LLAMA_REQUIRE_GPU");
+    if (require_gpu != nullptr && *require_gpu != '\0' && *require_gpu != '0' &&
+        ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)  == nullptr &&
+        ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU) == nullptr) {
+        SRV_ERR("%s", "LLAMA_REQUIRE_GPU is set, and no GPU was found\n");
+        return 1;
+    }
+
     // a router child reports its state to the router, a single-model server to its own /models/sse clients
     const bool managed = role.is_managed_by_router();
     const std::string model_name = server_get_model_name(params);
