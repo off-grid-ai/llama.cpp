@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ogai-ios-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     # Intel Macs: they build for iPhone just as well, and Apple silicon runners can take longer than GitHub's queue limit.
@@ -26,6 +30,9 @@ jobs:
           git fetch -q --depth 1 origin 43c763e8e1ea88b6fa50a0fa32d420c58ae027ff && git checkout -q FETCH_HEAD && git submodule update -q --init --depth 1
       - name: Build
         run: WHISPER_SRC=$PWD/../whisper SD_SRC=$PWD/../sd ogai/ios/build.sh out
+      - name: Keep the build logs
+        if: failure()
+        run: tail -n 60 out/*.log
       - uses: actions/upload-artifact@v7
         with:
           name: ogaiebench-unsigned-${{ matrix.os }}
