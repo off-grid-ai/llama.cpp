@@ -1262,7 +1262,7 @@ struct llm_tokenizer_wpm_session {
                 continue;
             }
 
-            if (normalizer_opts.strip_accents && flags.is_accent_mark) {
+            if (normalizer_opts.strip_accents && unicode_cpt_is_nonspacing_mark(cpt)) {
                 continue;
             }
 

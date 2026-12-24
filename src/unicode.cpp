@@ -1749,19 +1749,6 @@ std::string unicode_cpt_to_utf8(uint32_t cpt) {
     return result;
 }
 
-std::vector<uint32_t> unicode_cpts_normalize_nfd(const std::vector<uint32_t> & cpts) {
-    auto comp = [] (const uint32_t cpt, const range_nfd & range) {
-        return cpt < range.first;
-    };
-    std::vector<uint32_t> result(cpts.size());
-    for (size_t i = 0; i < cpts.size(); ++i) {
-        const uint32_t cpt = cpts[i];
-        auto it = std::upper_bound(unicode_ranges_nfd.begin(), unicode_ranges_nfd.end(), cpt, comp) - 1;
-        result[i] = (it->first <= cpt && cpt <= it->last) ? it->nfd : cpt;
-    }
-    return result;
-}
-
 static uint8_t unicode_canonical_class(uint32_t cpt) {
     const auto it = unicode_combining_class.find(cpt);
     return it == unicode_combining_class.end() ? 0 : it->second;
@@ -1805,7 +1792,7 @@ static uint32_t unicode_canonical_compose(uint32_t first, uint32_t second) {
     return it == unicode_composition.end() ? 0 : it->second;
 }
 
-std::vector<uint32_t> unicode_cpts_normalize_nfc(const std::vector<uint32_t> & cpts) {
+std::vector<uint32_t> unicode_cpts_normalize_nfd(const std::vector<uint32_t> & cpts) {
     std::vector<uint32_t> decomposed;
     decomposed.reserve(cpts.size());
     std::vector<uint32_t> pending;
@@ -1826,7 +1813,22 @@ std::vector<uint32_t> unicode_cpts_normalize_nfc(const std::vector<uint32_t> & c
             return unicode_canonical_class(a) < unicode_canonical_class(b);
         });
     }
+    return decomposed;
+}
 
+bool unicode_cpt_is_nonspacing_mark(uint32_t cpt) {
+    if (!unicode_cpt_flags_from_cpt(cpt).is_accent_mark) {
+        return false;
+    }
+    const auto & marks = unicode_ranges_spacing_mark;
+    const auto it = std::upper_bound(marks.begin(), marks.end(), cpt, [](uint32_t c, const std::pair<uint32_t, uint32_t> & range) {
+        return c < range.first;
+    });
+    return it == marks.begin() || cpt > std::prev(it)->second;
+}
+
+std::vector<uint32_t> unicode_cpts_normalize_nfc(const std::vector<uint32_t> & cpts) {
+    const std::vector<uint32_t> decomposed = unicode_cpts_normalize_nfd(cpts);
     std::vector<uint32_t> result;
     result.reserve(decomposed.size());
     size_t starter = 0;
