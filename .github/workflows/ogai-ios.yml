@@ -13,28 +13,53 @@ concurrency:
   group: ogai-ios-${{ github.ref }}
   cancel-in-progress: true
 
+# Intel Macs: they build for iPhone just as well, and Apple silicon runners can take longer than GitHub's queue limit.
 jobs:
-  build:
-    # Intel Macs: they build for iPhone just as well, and Apple silicon runners can take longer than GitHub's queue limit.
+  engines:
     strategy:
-      fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26-intel]
-    runs-on: ${{ matrix.os }}
+        part: ['speech text', 'pictures']
+    runs-on: macos-26-intel
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
     steps:
       - uses: actions/checkout@v6
       - name: Fetch the speech and picture engines
         run: |
           git clone -q --depth 1 --branch v1.9.5 https://github.com/ggml-org/whisper.cpp ../whisper
+          git -C ../whisper apply "$PWD/ogai/ios/whisper.patch"
           git init -q ../sd && cd ../sd && git remote add origin https://github.com/leejet/stable-diffusion.cpp
           git fetch -q --depth 1 origin 43c763e8e1ea88b6fa50a0fa32d420c58ae027ff && git checkout -q FETCH_HEAD && git submodule update -q --init --depth 1
+      - run: HOMEBREW_NO_AUTO_UPDATE=1 brew install -q ccache
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ios-${{ matrix.part }}-${{ github.run_id }}
+          restore-keys: ios-${{ matrix.part }}-
       - name: Build
-        run: WHISPER_SRC=$PWD/../whisper SD_SRC=$PWD/../sd ogai/ios/build.sh out
-      - name: Keep the build logs
-        if: failure()
-        run: tail -n 60 out/*.log
+        run: WHISPER_SRC=$PWD/../whisper SD_SRC=$PWD/../sd ogai/ios/build.sh out ${{ matrix.part }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .ccache
+          key: ios-${{ matrix.part }}-${{ github.run_id }}
       - uses: actions/upload-artifact@v7
         with:
-          name: ogaiebench-unsigned-${{ matrix.os }}
+          name: libs-${{ matrix.part }}
+          path: out/libs
+  app:
+    needs: engines
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: libs-*
+          merge-multiple: true
+          path: out/libs
+      - run: ogai/ios/pack.sh out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ogaiebench-unsigned
           path: out/ogaiebench-unsigned.zip
           compression-level: 0

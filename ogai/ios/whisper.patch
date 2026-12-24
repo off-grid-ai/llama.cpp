@@ -1,0 +1,53 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 1675f33..75fe0aa 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -1324,14 +1324,24 @@ static ggml_backend_t whisper_backend_init_gpu(const whisper_context_params & pa
+         }
+     }
+ 
++    // Whoever starts us can insist on the GPU, so a missing one is an error and not a quiet switch to the CPU.
++    const char * require = getenv("WHISPER_REQUIRE_GPU");
++    const bool required = params.use_gpu && require && *require && *require != '0';
++
+     if (dev == nullptr) {
+         WHISPER_LOG_INFO("%s: no GPU found\n", __func__);
++        if (required) {
++            throw std::runtime_error("WHISPER_REQUIRE_GPU is set, and no GPU was found");
++        }
+         return nullptr;
+     }
+ 
+     WHISPER_LOG_INFO("%s: using %s backend\n", __func__, ggml_backend_dev_name(dev));
+     ggml_backend_t result = ggml_backend_dev_init(dev, nullptr);
+     if (!result) {
++        if (required) {
++            throw std::runtime_error("WHISPER_REQUIRE_GPU is set, and the GPU did not start");
++        }
+         WHISPER_LOG_ERROR("%s: failed to initialize %s backend\n", __func__, ggml_backend_dev_name(dev));
+     }
+ 
+--- a/examples/common-whisper.cpp
++++ b/examples/common-whisper.cpp
+@@ -1,5 +1,8 @@
+ #define _USE_MATH_DEFINES // for M_PI
+ 
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
+ #include "common-whisper.h"
+ 
+ #include "common.h"
+@@ -234,7 +237,12 @@
+     } else {
+         speak_file.write(text.c_str(), text.size());
+         speak_file.close();
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++        (void) command; (void) voice_id;
++        int ret = -1; // an iPhone app cannot start another program
++#else
+         int ret = system((command + " " + std::to_string(voice_id) + " " + path).c_str());
++#endif
+         if (ret != 0) {
+             fprintf(stderr, "%s: failed to speak\n", __func__);
+             return false;

@@ -60,6 +60,7 @@ static void work() {
     chdir(docs().UTF8String);
     freopen([job stringByAppendingString:@".out"].UTF8String, "w", stdout); freopen([job stringByAppendingString:@".log"].UTF8String, "w", stderr);
     setvbuf(stdout, nullptr, _IONBF, 0);
+    setenv("WHISPER_REQUIRE_GPU", "1", 1); // speech stops if the graphics chip is missing (whisper.patch)
     NSDate *t0 = NSDate.date; auto secs = [&] { return -t0.timeIntervalSinceNow; };
     if ([job isEqual:@"chat"]) {
         server({"-m", "small.gguf", "--mmproj", "mmproj.gguf", "-c", "4096", "-ngl", "99"});
