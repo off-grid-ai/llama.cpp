@@ -1,0 +1,28 @@
+name: OGAI iPhone engines
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/ios-engines]
+    paths: ['.github/workflows/ogai-ios.yml', 'ogai/ios/**', 'ggml/**', 'src/**', 'tools/server/**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+      - name: Fetch the speech and picture engines
+        run: |
+          git clone -q --depth 1 --branch v1.9.5 https://github.com/ggml-org/whisper.cpp ../whisper
+          git init -q ../sd && cd ../sd && git remote add origin https://github.com/leejet/stable-diffusion.cpp
+          git fetch -q --depth 1 origin 43c763e8e1ea88b6fa50a0fa32d420c58ae027ff && git checkout -q FETCH_HEAD && git submodule update -q --init --depth 1
+      - name: Build
+        run: WHISPER_SRC=$PWD/../whisper SD_SRC=$PWD/../sd ogai/ios/build.sh out
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ogaiebench-unsigned
+          path: out/ogaiebench-unsigned.zip
+          compression-level: 0
