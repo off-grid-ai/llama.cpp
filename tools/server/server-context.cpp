@@ -7297,6 +7297,25 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
         }
     }
 
+    // "truncate": cut an input that is too long for one pass, keeping the end token a BERT-style model expects
+    if (body.contains("truncate") && body.at("truncate").get<bool>()) {
+        size_t n_max = meta->n_ubatch;
+        if (meta->model_n_ctx_train > 0) {
+            n_max = std::min(n_max, (size_t) meta->model_n_ctx_train);
+        }
+        for (auto & tokens : tokenized_prompts) {
+            if (tokens.size() <= n_max || ctx_server.mctx) {
+                continue;
+            }
+            const llama_token last = tokens[tokens.size() - 1];
+            const bool keep_last = last == llama_vocab_sep(ctx_server.vocab) || last == llama_vocab_eos(ctx_server.vocab);
+            tokens.keep_first(keep_last ? n_max - 1 : n_max);
+            if (keep_last) {
+                tokens.push_back(last);
+            }
+        }
+    }
+
     int embd_normalize = params.embd_normalize;
     if (body.count("embd_normalize") != 0) {
         embd_normalize = body.at("embd_normalize").get<int>();
