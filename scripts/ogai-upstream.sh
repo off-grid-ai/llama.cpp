@@ -23,8 +23,9 @@ fi
 # A failed build or test undoes the local merge, so the next run tries again instead of calling it done.
 trap 'echo "Build or test failed on $TAG: merge undone, nothing published" >&2; git reset --quiet --hard "$START"' ERR
 cmake -B build-ogai-check -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=ON > /dev/null
-cmake --build build-ogai-check -j "${JOBS:-$(nproc)}" --target test-quantize-fns test-quantize-perf test-backend-ops llama-server
+cmake --build build-ogai-check -j "${JOBS:-$(nproc)}" --target test-quantize-fns test-quantize-perf test-backend-ops test-nvq2 llama-server
 build-ogai-check/bin/test-quantize-fns
+build-ogai-check/bin/test-nvq2
 build-ogai-check/bin/test-backend-ops test -b CPU -o MUL_MAT
 # The caller's own check (the nightly job: every engine built on this ggml, each doing one real job).
 if [ -n "${OGAI_EXTRA_CHECK:-}" ]; then ENGINE_SRC="$PWD" "$OGAI_EXTRA_CHECK"; fi
