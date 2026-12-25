@@ -201,6 +201,13 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
     ctx_http.get ("/health",                   ex_wrapper(routes.get_health)); // public endpoint (no API key check)
     ctx_http.get ("/v1/health",                ex_wrapper(routes.get_health)); // public endpoint (no API key check)
     ctx_http.get ("/metrics",                  ex_wrapper(routes.get_metrics));
+    ctx_http.get ("/ran_on",                   ex_wrapper([](const server_http_req &) {
+        std::string ran(ggml_backend_ran_on(nullptr, 0) + 256, '\0');
+        ran.resize(std::min(ggml_backend_ran_on(ran.data(), ran.size()), ran.size() - 1));
+        auto res = std::make_unique<server_http_res>();
+        res->data = ran;
+        return res;
+    }));
     ctx_http.get ("/props",                    ex_wrapper(routes.get_props));
     ctx_http.post("/props",                    ex_wrapper(routes.post_props));
     ctx_http.get ("/models",                   ex_wrapper(routes.get_models));
@@ -761,6 +768,15 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
 //
 
 static int server_run_instance(common_params & params, server_role & role, common_models_handler & models_handler, const server_run_opts & opts) {
+    // Whoever starts us can insist on the GPU, so a missing one is an error and not a quiet switch to the CPU.
+    const char * require_gpu = std::getenv("LLAMA_REQUIRE_GPU");
+    if (require_gpu != nullptr && *require_gpu != '\0' && *require_gpu != '0' &&
+        ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)  == nullptr &&
+        ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU) == nullptr) {
+        SRV_ERR("%s", "LLAMA_REQUIRE_GPU is set, and no GPU was found\n");
+        return 1;
+    }
+
     // a router child reports its state to the router, a single-model server to its own /models/sse clients
     const bool managed = role.is_managed_by_router();
     const std::string model_name = server_get_model_name(params);
