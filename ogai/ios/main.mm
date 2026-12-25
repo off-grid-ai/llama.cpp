@@ -29,7 +29,8 @@ static int runTool(const char *lib, std::vector<std::string> a) {
     return fn((int) a.size(), v->data());
 }
 static void server(std::vector<std::string> a) {
-    for (auto s : {"--port", "18441", "--no-webui"}) a.push_back(s);
+    // MTL0 only: no answer at all if Metal is missing, never a quiet move to the processor.
+    for (auto s : {"--port", "18441", "--no-webui", "--device", "MTL0", "-lv", "4"}) a.push_back(s);
     std::thread([a] { say([NSString stringWithFormat:@"ERR server ended rc=%d", runTool("llama-server", a)]); }).detach();
     for (int i = 0; i < 480; i++) {
         NSHTTPURLResponse *__block r; dispatch_semaphore_t s = dispatch_semaphore_create(0);
