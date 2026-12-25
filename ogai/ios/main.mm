@@ -1,4 +1,5 @@
-// The one core on iPhone. Started with a job name (chat, voice, search, hear, picture, video), it runs that engine's own
+// The one core on iPhone. Started with a job name (chat, voice, search, hear, picture, video, or api for all seven
+// through the one API), it runs that engine's own
 // program inside the app and writes the answer to Documents/<job>.txt. One job per start, so each begins with free memory.
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
@@ -41,14 +42,17 @@ static void server(std::vector<std::string> a) {
     }
     say(@"ERR server not ready");
 }
-static NSData *post(NSString *path, NSDictionary *body) {
-    NSMutableURLRequest *q = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[@"http://127.0.0.1:18441" stringByAppendingString:path]]];
-    q.HTTPMethod = @"POST"; q.timeoutInterval = 300; [q setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    q.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+static NSString *gBase = @"http://127.0.0.1:18441";
+static NSData *send(NSString *method, NSString *path, NSData *body, NSString *type) {
+    NSMutableURLRequest *q = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[gBase stringByAppendingString:path]]];
+    q.HTTPMethod = method; q.timeoutInterval = 900; if (type) [q setValue:type forHTTPHeaderField:@"Content-Type"];
+    q.HTTPBody = body;
     NSData *__block out; dispatch_semaphore_t s = dispatch_semaphore_create(0);
     [[NSURLSession.sharedSession dataTaskWithRequest:q completionHandler:^(NSData *d, NSURLResponse *, NSError *e) { if (e) say([@"ERR " stringByAppendingString:e.localizedDescription]); out = d; dispatch_semaphore_signal(s); }] resume];
     dispatch_semaphore_wait(s, DISPATCH_TIME_FOREVER); return out ?: NSData.data;
 }
+static NSData *post(NSString *path, NSDictionary *body) { return send(@"POST", path, [NSJSONSerialization dataWithJSONObject:body options:0 error:nil], @"application/json"); }
+static NSData *get(NSString *path) { return send(@"GET", path, nil, nil); }
 static NSDictionary *json(NSData *d) { id x = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil]; return [x isKindOfClass:NSDictionary.class] ? x : @{}; }
 static void ask(NSString *name, id content) {
     NSDictionary *r = json(post(@"/v1/chat/completions", @{@"messages": @[@{@"role": @"user", @"content": content}], @"max_tokens": @100, @"temperature": @0, @"chat_template_kwargs": @{@"enable_thinking": @NO}}));
@@ -86,6 +90,73 @@ static void work() {
     } else if ([job isEqual:@"video"]) {
         int rc = runTool("sd-cli", {"-M", "vid_gen", "--diffusion-model", "wan.gguf", "--t5xxl", "umt5.gguf", "--tae", "tae.safetensors", "--mmap", "-p", "a red bicycle leaning on a blue wall", "--steps", "8", "--cfg-scale", "1", "--flow-shift", "3", "-W", "256", "-H", "256", "--video-frames", "9", "--fps", "8", "-s", "7", "-o", "clip.avi"});
         say([NSString stringWithFormat:@"VIDEO rc=%d", rc]);
+    } else if ([job isEqual:@"api"]) {
+        // The one API (lemond) inside the app: it starts each engine library itself, as it starts programs elsewhere.
+        NSString *fw = NSBundle.mainBundle.privateFrameworksPath, *d = docs();
+        NSString *cache = [d stringByAppendingPathComponent:@"lem/cache"], *cfg = [d stringByAppendingPathComponent:@"lem/cfg"];
+        for (NSString *x in @[cache, cfg]) [NSFileManager.defaultManager createDirectoryAtPath:x withIntermediateDirectories:YES attributes:nil error:nil];
+        auto at = [&](NSString *f) { return [d stringByAppendingPathComponent:f]; };
+        auto bin = [&](NSString *f) { return [fw stringByAppendingPathComponent:f]; };
+        NSDictionary *config = @{@"config_version": @2, @"host": @"127.0.0.1", @"port": @13535, @"broadcast": @NO, @"telemetry": @NO,
+            @"offline": @YES, @"no_fetch_executables": @YES, @"auto_check_model_updates": @NO, @"auto_update_models": @NO, @"ctx_size": @4096,
+            @"websocket_port": @13536,
+            @"llamacpp": @{@"backend": @"metal", @"metal_bin": bin(@"llama-server"), @"args": @"--device MTL0", @"prefer_system": @NO},
+            @"sdcpp": @{@"backend": @"metal", @"metal_bin": bin(@"sd-server")},
+            @"whispercpp": @{@"backend": @"metal", @"metal_bin": bin(@"whisper-server")}};
+        NSDictionary *models = @{
+            @"chat": @{@"checkpoints": @{@"main": at(@"small.gguf"), @"mmproj": at(@"mmproj.gguf")}, @"labels": @[@"custom", @"vision"], @"recipe": @"llamacpp", @"source": @"local_path"},
+            @"search": @{@"checkpoint": at(@"search.gguf"), @"labels": @[@"custom", @"embeddings"], @"recipe": @"llamacpp", @"source": @"local_path"},
+            @"voice": @{@"checkpoints": @{@"main": at(@"voice.gguf"), @"mmproj": at(@"voice-mm.gguf")}, @"labels": @[@"custom", @"tts"], @"recipe": @"llamacpp", @"source": @"local_path"},
+            @"hear": @{@"checkpoint": at(@"tiny.bin"), @"labels": @[@"custom", @"transcription"], @"recipe": @"whispercpp", @"source": @"local_path"},
+            @"picture": @{@"checkpoint": at(@"sdturbo.gguf"), @"labels": @[@"custom", @"image"], @"recipe": @"sd-cpp", @"source": @"local_path"},
+            @"video": @{@"checkpoints": @{@"main": at(@"wan.gguf"), @"t5xxl": at(@"umt5.gguf"), @"tae": at(@"tae.safetensors")}, @"labels": @[@"custom", @"video"], @"recipe": @"sd-cpp", @"source": @"local_path"}};
+        [[NSJSONSerialization dataWithJSONObject:config options:0 error:nil] writeToFile:[cfg stringByAppendingPathComponent:@"config.json"] atomically:YES];
+        [[NSJSONSerialization dataWithJSONObject:models options:0 error:nil] writeToFile:[cfg stringByAppendingPathComponent:@"user_models.json"] atomically:YES];
+        std::string c = cache.UTF8String, g = cfg.UTF8String;
+        std::thread([c, g] { say([NSString stringWithFormat:@"ERR lemond ended rc=%d", runTool("lemond", {"--port", "13535", "--host", "127.0.0.1", "--no-broadcast", c, g})]); }).detach();
+        gBase = @"http://127.0.0.1:13535/api";
+        BOOL up = NO; for (int i = 0; i < 240 && !up; i++) { up = json(get(@"/v1/health")).count > 0; if (!up) [NSThread sleepForTimeInterval:0.5]; }
+        if (!up) { say(@"ERR the one API did not start"); return; }
+        say([NSString stringWithFormat:@"API up in %.1fs", secs()]);
+        auto lap = [&](NSDate *t) { return -t.timeIntervalSinceNow; };
+        auto chat = [&](NSString *name, id content) {
+            NSDate *t = NSDate.date;
+            NSDictionary *r = json(post(@"/v1/chat/completions", @{@"model": @"chat", @"messages": @[@{@"role": @"user", @"content": content}], @"max_tokens": @100, @"temperature": @0, @"chat_template_kwargs": @{@"enable_thinking": @NO}}));
+            say([NSString stringWithFormat:@"%@ %.1fs: %@", name, lap(t), r[@"choices"][0][@"message"][@"content"] ?: r]);
+        };
+        chat(@"CHAT", @"Explain why the sky is blue in two sentences.");
+        NSString *bike = [[NSData dataWithContentsOfFile:@"bike.jpg"] base64EncodedStringWithOptions:0];
+        chat(@"VISION", @[@{@"type": @"text", @"text": @"What is in this picture? One sentence."}, @{@"type": @"image_url", @"image_url": @{@"url": [@"data:image/jpeg;base64," stringByAppendingString:bike ?: @""]}}]);
+        NSDate *t = NSDate.date;
+        auto vec = [&](NSString *x) { return (NSArray *) json(post(@"/v1/embeddings", @{@"model": @"search", @"input": x}))[@"data"][0][@"embedding"]; };
+        NSArray *a = vec(@"a red bicycle");
+        say([NSString stringWithFormat:@"SEARCH %.1fs: %.2f against %.2f", lap(t), close_(a, vec(@"a crimson bike")), close_(a, vec(@"tax return form"))]);
+        t = NSDate.date;
+        NSData *w = post(@"/v1/audio/speech", @{@"model": @"voice", @"input": @"Everything here runs on one engine.", @"voice": @"af_heart", @"response_format": @"wav"});
+        [w writeToFile:@"api-voice.wav" atomically:YES]; say([NSString stringWithFormat:@"VOICE %.1fs: %lu bytes", lap(t), (unsigned long) w.length]);
+        t = NSDate.date;
+        NSString *bd = NSUUID.UUID.UUIDString; NSMutableData *m = NSMutableData.data;
+        [m appendData:[[NSString stringWithFormat:@"--%@\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nhear\r\n--%@\r\nContent-Disposition: form-data; name=\"file\"; filename=\"jfk.wav\"\r\nContent-Type: audio/wav\r\n\r\n", bd, bd] dataUsingEncoding:NSUTF8StringEncoding]];
+        [m appendData:[NSData dataWithContentsOfFile:@"jfk.wav"] ?: NSData.data];
+        [m appendData:[[NSString stringWithFormat:@"\r\n--%@--\r\n", bd] dataUsingEncoding:NSUTF8StringEncoding]];
+        NSDictionary *h = json(send(@"POST", @"/v1/audio/transcriptions", m, [@"multipart/form-data; boundary=" stringByAppendingString:bd]));
+        say([NSString stringWithFormat:@"HEAR %.1fs: %@", lap(t), h[@"text"] ?: h]);
+        post(@"/v1/unload", @{});
+        t = NSDate.date;
+        NSDictionary *pic = json(post(@"/v1/images/generations", @{@"model": @"picture", @"prompt": @"a red bicycle leaning on a blue wall, photo", @"size": @"512x512", @"steps": @2, @"cfg_scale": @1, @"seed": @7, @"response_format": @"b64_json"}));
+        NSData *png = [[NSData alloc] initWithBase64EncodedString:pic[@"data"][0][@"b64_json"] ?: @"" options:0];
+        [png writeToFile:@"api-pic.png" atomically:YES]; say([NSString stringWithFormat:@"PICTURE %.1fs: %lu bytes%@", lap(t), (unsigned long) png.length, png.length ? @"" : [@" " stringByAppendingString:pic.description]]);
+        dispatch_async(dispatch_get_main_queue(), ^{ gPic.image = [UIImage imageWithContentsOfFile:[docs() stringByAppendingPathComponent:@"api-pic.png"]]; });
+        post(@"/v1/unload", @{});
+        t = NSDate.date;
+        NSDictionary *v = json(post(@"/v1/videos", @{@"model": @"video", @"prompt": @"a red bicycle leaning on a blue wall", @"width": @256, @"height": @256, @"video_frames": @9, @"fps": @8, @"steps": @8, @"cfg_scale": @1, @"flow_shift": @3, @"seed": @7}));
+        NSString *vid = v[@"id"]; NSString *state = v[@"status"] ?: @"none";
+        for (int i = 0; vid && i < 900 && ![@[@"completed", @"failed", @"cancelled"] containsObject:state]; i++) { [NSThread sleepForTimeInterval:1]; v = json(get([@"/v1/videos/" stringByAppendingString:vid])); state = v[@"status"] ?: state; }
+        NSData *clip = [state isEqual:@"completed"] ? get([NSString stringWithFormat:@"/v1/videos/%@/content", vid]) : NSData.data;
+        [clip writeToFile:@"api-clip.webm" atomically:YES];
+        say([NSString stringWithFormat:@"VIDEO %.1fs: %@, %lu bytes%@", lap(t), state, (unsigned long) clip.length, clip.length ? @"" : [@" " stringByAppendingString:v.description]]);
+        NSDictionary *hl = json(get(@"/v1/health"));
+        for (NSDictionary *x in hl[@"all_models_loaded"]) say([NSString stringWithFormat:@"loaded %@ %@ %@", x[@"model_name"], x[@"recipe"], x[@"device"] ?: x[@"backend"] ?: @""]);
     } else { say(@"Start me with a job name."); return; }
     for (uint32_t i = 0; i < _dyld_image_count(); i++) { NSString *n = @(_dyld_get_image_name(i)).lastPathComponent; if ([n containsString:@"ggml"]) say([@"core: " stringByAppendingString:n]); }
     say([NSString stringWithFormat:@"done in %.1fs", secs()]);

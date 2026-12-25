@@ -1,0 +1,34 @@
+--- a/examples/server/main.cpp
++++ b/examples/server/main.cpp
+@@ -273,7 +273,17 @@
+ void sd_log_cb(enum sd_log_level_t level, const char* log, void* data) {
+     SDSvrParams* svr_params = (SDSvrParams*)data;
+     log_print(level, log, svr_params->log_level, svr_params->color);
++}
++
++#if !defined(_WIN32)
++// Off Grid: on iPhone the engines run inside the app, which stops one with this instead of a signal.
++static std::function<void()> ogai_stop_server;
++extern "C" __attribute__((visibility("default"))) void ogai_stop(void) {
++    if (ogai_stop_server) {
++        ogai_stop_server();
++    }
+ }
++#endif
+ 
+ int main(int argc, const char** argv) {
+     if (argc > 1 && std::string(argv[1]) == "--version") {
+@@ -403,7 +413,13 @@
+             LOG_WARN("cannot track %s, it will not be removed on exit", bind_host.c_str());
+         }
+         LOG_INFO("listening on: %s\n", listen_address.c_str());
++#if !defined(_WIN32)
++        ogai_stop_server = [&svr] { svr.stop(); };
++#endif
+         svr.listen_after_bind();
++#if !defined(_WIN32)
++        ogai_stop_server = nullptr;
++#endif
+         if (socket_cleanup) {
+             remove_bound_unix_socket();
+             uninstall_unix_socket_cleanup();
