@@ -43,6 +43,22 @@ def test_rerank():
     assert least_relevant["index"] == 3
 
 
+@pytest.mark.parametrize("truncate", [False, True])
+def test_rerank_too_long_document(truncate: bool):
+    global server
+    server.start()
+    res = server.make_request("POST", "/rerank", data={
+        "query": "Machine learning is",
+        "documents": [TEST_DOCUMENTS[2], TEST_DOCUMENTS[2] + " It has many uses." * 2000],
+        "truncate": truncate,
+    })
+    if truncate:
+        assert res.status_code == 200
+        assert [doc["index"] for doc in res.body["results"]] in ([0, 1], [1, 0])
+    else:
+        assert res.status_code == 400
+
+
 @pytest.mark.parametrize("kv_unified", [False, True])
 @pytest.mark.fresh_server
 def test_rerank_skips_prompt_cache(kv_unified, tmp_path):

@@ -7271,6 +7271,23 @@ std::unique_ptr<server_res_generator> server_routes::handle_slots_erase(const se
     return res;
 }
 
+// "truncate": cut an input that is too long for one pass, keeping the end token a BERT-style model expects
+static void truncate_for_one_pass(server_tokens & tokens, const llama_vocab * vocab, const mtmd_context * mctx, const server_context_meta & meta) {
+    size_t n_max = meta.n_ubatch;
+    if (meta.model_n_ctx_train > 0) {
+        n_max = std::min(n_max, (size_t) meta.model_n_ctx_train);
+    }
+    if (tokens.size() <= n_max || mctx) {
+        return;
+    }
+    const llama_token last = tokens[tokens.size() - 1];
+    const bool keep_last = last == llama_vocab_sep(vocab) || last == llama_vocab_eos(vocab);
+    tokens.keep_first(keep_last ? n_max - 1 : n_max);
+    if (keep_last) {
+        tokens.push_back(last);
+    }
+}
+
 std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(const server_http_req & req, task_response_type res_type) {
     auto res = create_response();
     if (!params.embedding) {
@@ -7344,22 +7361,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
         }
     }
 
-    // "truncate": cut an input that is too long for one pass, keeping the end token a BERT-style model expects
-    if (body.contains("truncate") && body.at("truncate").get<bool>()) {
-        size_t n_max = meta->n_ubatch;
-        if (meta->model_n_ctx_train > 0) {
-            n_max = std::min(n_max, (size_t) meta->model_n_ctx_train);
-        }
+    if (json_value(body, "truncate", false)) {
         for (auto & tokens : tokenized_prompts) {
-            if (tokens.size() <= n_max || ctx_server.mctx) {
-                continue;
-            }
-            const llama_token last = tokens[tokens.size() - 1];
-            const bool keep_last = last == llama_vocab_sep(ctx_server.vocab) || last == llama_vocab_eos(ctx_server.vocab);
-            tokens.keep_first(keep_last ? n_max - 1 : n_max);
-            if (keep_last) {
-                tokens.push_back(last);
-            }
+            truncate_for_one_pass(tokens, ctx_server.vocab, ctx_server.mctx, *meta);
         }
     }
 
@@ -7559,6 +7563,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_rerank_impl(const se
     }
 
     // create and queue the task
+    const bool truncate = json_value(body, "truncate", false);
     json responses = json::array();
     auto & rd = res->rd;
     {
@@ -7566,6 +7571,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_rerank_impl(const se
         tasks.reserve(documents.size());
         for (size_t i = 0; i < documents.size(); i++) {
             auto tmp = format_prompt_rerank(ctx_server.model_tgt, ctx_server.vocab, ctx_server.mctx, query_str, documents[i], query_files, document_files[i], ctx_server.init_opt);
+            if (truncate) {
+                truncate_for_one_pass(tmp, ctx_server.vocab, ctx_server.mctx, *meta);
+            }
             server_task task = server_task(SERVER_TASK_TYPE_RERANK);
             task.id     = rd.get_new_id();
             task.tokens = std::move(tmp);
