@@ -71,6 +71,13 @@ void llama_server_terminate() {
     }
 }
 
+#if !defined(_WIN32)
+// Off Grid: on iPhone the engines run inside the app, which stops one with this instead of a signal.
+extern "C" __attribute__((visibility("default"))) void ogai_stop(void) {
+    llama_server_terminate();
+}
+#endif
+
 
 // wrapper function that handles exceptions and logs errors
 // this is to make sure handler_t never throws exceptions; instead, it returns an error response
