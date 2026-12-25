@@ -93,14 +93,19 @@ static void work() {
     } else if ([job isEqual:@"api"]) {
         // The one API (lemond) inside the app: it starts each engine library itself, as it starts programs elsewhere.
         NSString *fw = NSBundle.mainBundle.privateFrameworksPath, *d = docs();
+        // A top-level "resources" folder reads as a Mac bundle's Resources to codesign, so lemond's sit one level down.
+        setenv("LEMONADE_RESOURCE_ROOT", [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"lemonade"].UTF8String, 1);
         NSString *cache = [d stringByAppendingPathComponent:@"lem/cache"], *cfg = [d stringByAppendingPathComponent:@"lem/cfg"];
-        for (NSString *x in @[cache, cfg]) [NSFileManager.defaultManager createDirectoryAtPath:x withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *home = [d stringByAppendingPathComponent:@"lem/home"];
+        for (NSString *x in @[cache, cfg, home]) [NSFileManager.defaultManager createDirectoryAtPath:x withIntermediateDirectories:YES attributes:nil error:nil];
+        // An app may write only inside its own folders: lemond's home and caches go there (as on Android).
+        setenv("HOME", home.UTF8String, 1); setenv("XDG_CACHE_HOME", [home stringByAppendingPathComponent:@".cache"].UTF8String, 1);
         auto at = [&](NSString *f) { return [d stringByAppendingPathComponent:f]; };
         auto bin = [&](NSString *f) { return [fw stringByAppendingPathComponent:f]; };
         NSDictionary *config = @{@"config_version": @2, @"host": @"127.0.0.1", @"port": @13535, @"broadcast": @NO, @"telemetry": @NO,
             @"offline": @YES, @"no_fetch_executables": @YES, @"auto_check_model_updates": @NO, @"auto_update_models": @NO, @"ctx_size": @4096,
             @"websocket_port": @13536,
-            @"llamacpp": @{@"backend": @"metal", @"metal_bin": bin(@"llama-server"), @"args": @"--device MTL0", @"prefer_system": @NO},
+            @"llamacpp": @{@"backend": @"metal", @"metal_bin": bin(@"llama-server"), @"prefer_system": @NO},
             @"sdcpp": @{@"backend": @"metal", @"metal_bin": bin(@"sd-server")},
             @"whispercpp": @{@"backend": @"metal", @"metal_bin": bin(@"whisper-server")}};
         NSDictionary *models = @{
