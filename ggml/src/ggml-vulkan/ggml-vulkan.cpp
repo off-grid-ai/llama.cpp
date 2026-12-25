@@ -5768,11 +5768,12 @@ vk_device ggml_vk_get_device(size_t idx) {
         const char * avoid_8bit = getenv("GGML_VK_AVOID_8BIT_VECTORS");
         device->avoid_8bit_vectors = avoid_8bit ? strcmp(avoid_8bit, "0") != 0 : device->driver_id == vk::DriverId::eQualcommProprietary;
 
-        // On the NVIDIA driver, spirv-opt makes almost no shader faster but takes most of the compile time.
+        // On the NVIDIA driver, and on Mesa's for AMD, spirv-opt makes almost no shader faster but takes most of the compile time.
         // Other drivers were not measured, so they keep it.
         // GGML_VK_SPIRV_OPT=0 or 1 overrides the default.
         const char * spirv_opt_env = getenv("GGML_VK_SPIRV_OPT");
-        device->spirv_opt = spirv_opt_env ? atoi(spirv_opt_env) != 0 : device->driver_id != vk::DriverId::eNvidiaProprietary;
+        device->spirv_opt = spirv_opt_env ? atoi(spirv_opt_env) != 0 :
+                            device->driver_id != vk::DriverId::eNvidiaProprietary && device->driver_id != vk::DriverId::eMesaRadv;
 
         device->external_memory_host = device->external_memory_host && ggml_vk_external_memory_host_usable(device->driver_id);
 
