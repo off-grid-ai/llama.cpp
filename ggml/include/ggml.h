@@ -261,6 +261,7 @@ extern "C" {
         GGML_TYPE_Q2_0    = 42,
         GGML_TYPE_F8_E4M3 = 43,
         GGML_TYPE_F8_E5M2 = 44,
+        GGML_TYPE_NVQ2    = 142, // Off Grid AI NVQ2: 2-dim vector codes, 4-bit, per-expert codebooks in the weight's .scale (int8 [512, n_expert])
         GGML_TYPE_PTQ1_0  = 143, // ternary, group 128
         GGML_TYPE_COUNT   = 144,
     };
@@ -612,6 +613,7 @@ extern "C" {
 
     GGML_API bool    ggml_is_quantized(enum ggml_type type);
     GGML_API bool    ggml_needs_scale(enum ggml_type type);
+    GGML_API bool    ggml_nvq2_books_ok(const struct ggml_tensor * a, const struct ggml_tensor * s); // NVQ2 codebooks as a's .scale
 
     // TODO: temporary until model loading of ggml examples is refactored
     GGML_API enum ggml_type ggml_ftype_to_ggml_type(enum ggml_ftype ftype);
