@@ -76,6 +76,44 @@ void llama_server_terminate() {
 extern "C" __attribute__((visibility("default"))) void ogai_stop(void) {
     llama_server_terminate();
 }
+
+// iOS loads one copy of this library however many servers run (chat, search, voice), so the single
+// shutdown_handler belongs to whichever started last. Each server also records its own handler under
+// the thread that runs it, and the app stops exactly that one with ogai_stop_thread.
+#include <map>
+#include <mutex>
+#include <pthread.h>
+static std::mutex ogai_stops_mutex;
+static std::map<uint64_t, std::function<void(int)>> ogai_stops;
+
+static uint64_t ogai_this_thread() { return (uint64_t) (uintptr_t) pthread_self(); }
+
+static void ogai_register_stop() {
+    std::lock_guard<std::mutex> lock(ogai_stops_mutex);
+    ogai_stops[ogai_this_thread()] = shutdown_handler;
+}
+
+struct ogai_stop_registration {
+    ~ogai_stop_registration() {
+        std::lock_guard<std::mutex> lock(ogai_stops_mutex);
+        ogai_stops.erase(ogai_this_thread());
+    }
+};
+
+extern "C" __attribute__((visibility("default"))) int ogai_stop_thread(uint64_t thread) {
+    std::function<void(int)> stop;
+    {
+        std::lock_guard<std::mutex> lock(ogai_stops_mutex);
+        auto it = ogai_stops.find(thread);
+        if (it == ogai_stops.end()) return 0;
+        stop = it->second;
+    }
+    if (stop) stop(0);
+    return 1;
+}
+#else
+static void ogai_register_stop() {}
+struct ogai_stop_registration {};
 #endif
 
 
@@ -721,6 +759,8 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         }
         ctx_http.stop();
     };
+    ogai_register_stop();
+
 
     try {
         models_routes->models.load_startup_models();
@@ -849,6 +889,8 @@ static int server_run_instance(common_params & params, server_role & role, commo
         // this will unblock start_loop()
         ctx_server.terminate();
     };
+    ogai_register_stop();
+
 
     // start the HTTP server before downloading and loading the model to be able to serve /health and /models/sse requests
     if (!ctx_http.start()) {
@@ -1058,6 +1100,7 @@ int llama_server(int argc, char ** argv) {
 }
 
 int llama_server(common_params & params, int argc, char ** argv) {
+    ogai_stop_registration ogai_stop_guard;
     // embedded in llama-cli: it handles the signals, and the model is resolved already
     server_run_opts opts;
     opts.install_signal_handlers = false;
