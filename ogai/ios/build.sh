@@ -16,7 +16,7 @@ engine(){ local n=$1 src=$2 target=$3; shift 3; step $n-cfg cmake -S $src -B $n 
 step core-cfg cmake -S $R/ggml -B core $D "-DCMAKE_C_FLAGS=$F" "-DCMAKE_CXX_FLAGS=$F" -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX=$P
 step core cmake --build core -j $N; step core-install cmake --install core
 bad=0
-(( ! ${W[(Ie)speech]} )) || engine whisper $WHISPER_SRC 'whisper-cli whisper-server' -DWHISPER_USE_SYSTEM_GGML=ON -DWHISPER_BUILD_TESTS=OFF || bad=1
+(( ! ${W[(Ie)speech]} )) || engine whisper $WHISPER_SRC 'whisper-cli whisper-server' -DWHISPER_USE_SYSTEM_GGML=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_COREML=ON || bad=1
 # No OpenSSL on iPhone: it only serves the program's own model downloads. A precompiled header would defeat ccache.
 (( ! ${W[(Ie)pictures]} )) || engine sd $SD_SRC 'sd-cli sd-server' -DSD_USE_SYSTEM_GGML=ON -DSD_USE_UPSTREAM_GGML=ON -DSD_BUILD_SHARED_LIBS=ON -DSD_OPENSSL=OFF -DSD_BUILD_PCH=OFF || bad=1
 (( ! ${W[(Ie)text]} )) || engine llama $R llama-server -DLLAMA_USE_SYSTEM_GGML=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_OPENSSL=OFF || bad=1

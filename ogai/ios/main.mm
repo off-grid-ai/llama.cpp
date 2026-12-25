@@ -4,6 +4,8 @@
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <os/proc.h>
 #include <string>
 #include <thread>
 #include <vector>
@@ -18,6 +20,12 @@ static void say(NSString *s) {
         [gLog writeToFile:[docs() stringByAppendingPathComponent:[job stringByAppendingString:@".txt"]] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
     NSString *all = [gLog copy]; dispatch_async(dispatch_get_main_queue(), ^{ gView.text = all; });
+}
+// What the app holds now and how much more iOS lets it take, so a step that is killed for memory shows it.
+static NSString *mem() {
+    task_vm_info_data_t info; mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    task_info(mach_task_self(), TASK_VM_INFO, (task_info_t) &info, &n);
+    return [NSString stringWithFormat:@"holds %.0f MB, %.0f MB more allowed", info.phys_footprint / 1048576.0, os_proc_available_memory() / 1048576.0];
 }
 static int runTool(const char *lib, std::vector<std::string> a) {
     NSString *p = [[NSBundle.mainBundle privateFrameworksPath] stringByAppendingPathComponent:@(lib)];
@@ -147,12 +155,14 @@ static void work() {
         NSDictionary *h = json(send(@"POST", @"/v1/audio/transcriptions", m, [@"multipart/form-data; boundary=" stringByAppendingString:bd]));
         say([NSString stringWithFormat:@"HEAR %.1fs: %@", lap(t), h[@"text"] ?: h]);
         post(@"/v1/unload", @{});
+        say([@"before picture: " stringByAppendingString:mem()]);
         t = NSDate.date;
         NSDictionary *pic = json(post(@"/v1/images/generations", @{@"model": @"picture", @"prompt": @"a red bicycle leaning on a blue wall, photo", @"size": @"512x512", @"steps": @2, @"cfg_scale": @1, @"seed": @7, @"response_format": @"b64_json"}));
         NSData *png = [[NSData alloc] initWithBase64EncodedString:pic[@"data"][0][@"b64_json"] ?: @"" options:0];
         [png writeToFile:@"api-pic.png" atomically:YES]; say([NSString stringWithFormat:@"PICTURE %.1fs: %lu bytes%@", lap(t), (unsigned long) png.length, png.length ? @"" : [@" " stringByAppendingString:pic.description]]);
         dispatch_async(dispatch_get_main_queue(), ^{ gPic.image = [UIImage imageWithContentsOfFile:[docs() stringByAppendingPathComponent:@"api-pic.png"]]; });
         post(@"/v1/unload", @{});
+        say([@"before video: " stringByAppendingString:mem()]);
         t = NSDate.date;
         NSDictionary *v = json(post(@"/v1/videos", @{@"model": @"video", @"prompt": @"a red bicycle leaning on a blue wall", @"width": @256, @"height": @256, @"video_frames": @9, @"fps": @8, @"steps": @8, @"cfg_scale": @1, @"flow_shift": @3, @"seed": @7}));
         NSString *vid = v[@"id"]; NSString *state = v[@"status"] ?: @"none";
