@@ -1436,13 +1436,23 @@ static int hmx_mm_op_matmul(struct htp_ops_context * octx, const struct htp_mm_k
 
     // HMX without FP16 (probe at session start, e.g. SM8635 / SM7750): Q4_0 runs on integer HMX (upstream PR 29740).
     // The host solver sends only plain 2-D Q4_0 matmuls here on those SoCs; anything else is refused, never run on FP16 HMX.
-    if (!octx->ctx->hmx_fp16) {
-        const bool plain = src0->type == HTP_TYPE_Q4_0 && !bias && !scale && act_elem_size == sizeof(float) &&
-                           dst_elem_size == sizeof(float) && !(kparams->flags & HTP_MM_FLAG_PAD_K) &&
-                           ne02 * ne03 == 1 && ne12 * ne13 == 1;
-        if (!plain) {
-            FARF(ERROR, "HMX matmul without FP16: unsupported case (type %d)\n", (int) src0->type);
+    if (!octx->ctx->hmx_fp16 && !htp_mm_kernel_is_hmx_w8a8(kparams->kernel_type)) {
+        // Each refusal has its own status so the host's abort message says which check failed.
+        if (src0->type != HTP_TYPE_Q4_0) {
+            FARF(ERROR, "HMX matmul without FP16: weight type %d\n", (int) src0->type);
             return HTP_STATUS_NO_SUPPORT;
+        }
+        if (act_elem_size != sizeof(float) || dst_elem_size != sizeof(float)) {
+            FARF(ERROR, "HMX matmul without FP16: act/dst element size %u/%u\n", act_elem_size, dst_elem_size);
+            return HTP_STATUS_INVAL_PARAMS;
+        }
+        if (bias || scale) {
+            FARF(ERROR, "HMX matmul without FP16: bias or scale\n");
+            return HTP_STATUS_VTCM_TOO_SMALL;
+        }
+        if ((kparams->flags & HTP_MM_FLAG_PAD_K) || ne02 * ne03 != 1 || ne12 * ne13 != 1) {
+            FARF(ERROR, "HMX matmul without FP16: padded K or batched\n");
+            return HTP_STATUS_INTERNAL_ERR;
         }
         const int n_pad = (n + 31) / 32 * 32;
         if (hmxint_mm_q4_0(octx->ctx, (float *) dst_addr, 0, 0, act_addr, src0->data, m_rows, k, n_pad, act_stride,

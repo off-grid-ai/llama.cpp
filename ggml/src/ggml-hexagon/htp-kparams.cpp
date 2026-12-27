@@ -873,6 +873,10 @@ static bool htp_kparams_solve_hmx_mm(
         ne00_padded >= (int) min_k && (ne00_padded % min_k) == 0) {
         kernel_type = (is_batched && !is_matmul_id) ? HTP_MM_KERNEL_HMX_W8A8_BATCHED : HTP_MM_KERNEL_HMX_W8A8_2D;
     }
+    // HMX without FP16 (probe): only the integer W8A8 kernels may run; FP16 HMX gives garbage there.
+    if (!htp_session_hmx_fp16(sess) && !htp_mm_kernel_is_hmx_w8a8(kernel_type)) {
+        return false;
+    }
 
     // unscaled NVFP4/F8_E4M3 weights can overflow FP16 HMX accumulation
     const bool has_fused_scale = (scale_size > 0);
@@ -1243,10 +1247,11 @@ static bool htp_kparams_solve_matmul_impl(
     const size_t hvx_scale_size = hvx_scale_size_override ? hvx_scale_size_override : htp_mm_scale_vtcm_bytes(src0, scale_mode, false);
 
     // HMX without FP16 (probe): only plain Q4_0 2-D matmuls take the integer HMX path (matmul-ops.c).
-    const bool hmx_int_ok  = wtype == GGML_TYPE_Q4_0 && !is_matmul_id && !is_batched && !bias && norm_len == 0 &&
+    const bool hmx_int_ok  = wtype == GGML_TYPE_Q4_0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
+                             !is_matmul_id && !is_batched && !bias && norm_len == 0 &&
                              gate_elem_size == 0 && scale_mode == HTP_MM_SCALE_NONE && !flat_k_pad;
-    const bool hmx_enabled = (htp_session_n_hmx(sess) > 0) && (opt_mm_select >= 2) &&
-                             (htp_session_hmx_fp16(sess) || hmx_int_ok);
+    (void) hmx_int_ok;
+    const bool hmx_enabled = (htp_session_n_hmx(sess) > 0) && (opt_mm_select >= 2);  // FP16 vs W8A8 decided in solve_hmx_mm
     const bool has_norm    = (norm_len != 0);
     if (!bias && !is_matmul_id && !is_tiled && !has_norm && scale_mode == HTP_MM_SCALE_NONE &&
         htp_kparams_solve_smallk_mm(sess, src0, src1, dst, kparams)) {
@@ -1484,7 +1489,7 @@ static bool htp_kparams_solve_mmnx(
     const int  ne01_tiled  = hex_round_up(ne01, 32);
     const bool is_batched  = (ne02 * ne03 > 1 || ne12 * ne13 > 1);
 
-    const bool hmx_enabled = (n_hmx > 0) && (opt_mm_select >= 2) && htp_session_hmx_fp16(sess);  // no integer HMX for nx yet
+    const bool hmx_enabled = (n_hmx > 0) && (opt_mm_select >= 2);  // without FP16, solve_hmx_mm takes W8A8 only
     if (hmx_enabled && htp_matmul_is_hmx_eligible(src0, act, dst, false, is_batched)) {
         if (htp_kparams_solve_hmx_mm(sess, src0, act, nullptr, dst, wtype, ne00_padded, ne01_tiled, ne02, ne11, ne12, ne11_padded, false, is_batched, vtcm_budget, kparams, false, hmx_scale_size, norm_len, gate_elem_size != 0)) {
             kparams->n_weights = n_weights;
