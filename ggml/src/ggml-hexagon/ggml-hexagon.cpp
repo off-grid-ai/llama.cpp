@@ -12,6 +12,7 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <future>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -64,6 +65,12 @@
 #include "htp-kparams.h"
 #include "htp-fusion.h"
 #include "htp-lower.h"
+#include "hex-hmx-policy.h"
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#else
+#define PROP_VALUE_MAX 92
+#endif
 
 using intvec  = std::vector<int>;
 using uintvec = std::vector<unsigned int>;
@@ -87,6 +94,12 @@ int    opt_arch       = 0; // autodetect
 size_t opt_ndev       = 1;
 size_t opt_nhvx       = 0; // use all
 int    opt_nhmx       = 1; // when set, enable HMX; when 0, use HVX only
+static std::string  g_dev_note;      // why fewer NPU sessions are in use than were configured (a session failed or did not answer), "" when all opened
+static int          opt_probe_ms = 8000; // how long the registry waits for each configured session to open (GGML_HEXAGON_PROBE_MS)
+static const char * g_hmx_note = ""; // why HMX is off (probe, or hex-hmx-policy.h when the probe cannot run), "" when it is on
+static const char * g_hmx_mode = "off"; // "off", "fp16" or "w8a8" (8-bit integer HMX on SoCs whose HMX has no FP16)
+static uint32_t     g_htp_caps = 0;     // HTP_CAP_* the last session's skel reported; 0 for a skel without htp_iface_caps
+static bool g_nhmx_env = false;      // GGML_HEXAGON_NHMX was set by hand: it wins over the rule
 size_t opt_vtcm_size  = 0; // VTCM size override in bytes; 0 = auto-detect
 size_t opt_vmem       = HTP_OP_MAX_VMEM_DEFAULT;  // max available va space for buffer mappings
 int    opt_etm        = 0;
@@ -134,7 +147,9 @@ size_t opt_mbuf_dyn    = 512ul * 1024 * 1024;      // max dynamic (compute) buff
 size_t opt_mbuf_static = 1ul * 1024 * 1024 * 1024; // max static (weight/KV) buffer size
 size_t opt_mbuf_total  = 0;                        // total buffer space limit (0 = unconstrained)
 
-int    opt_mm_select     = 3; // 3 = W8A8 INT HMX -> FP16 HMX -> HVX -> CPU (default), 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
+int    opt_mm_select     = 3; // 3 = W8A8 INT HMX -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU.
+                              // Default: 2 on a session whose HMX has FP16 (not v75), 3 where it has none or on v75 (set at session start).
+static bool g_mm_select_env = false; // GGML_HEXAGON_MM_SELECT was set by hand: it wins over the per-chip default
 int    opt_mm_fwht       = 1; // 0 = off, 1 = auto (default, Q6_K/Q8_0/F8_E4M3), 2 = always enable online block-32 FWHT in W8A8 HMX matmul
 int    opt_fa_select     = 3; // 3 = INT HMX W8A8 (default) -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
 int    opt_fa_split      = 1; // 1 = head-split + team-split when n_kv_heads < N_cores (default), 0 = off
@@ -331,6 +346,10 @@ struct ggml_hexagon_session {
     uint32_t n_hvx       = 0;
     uint32_t n_hmx       = 0;
     bool     hmx_fp16    = true;   // false: HMX without FP16 (probed at session start)
+    bool         hmx_policy_on     = true;  // hex-hmx-policy.h verdict, used only when the probe cannot run
+    const char * hmx_policy_reason = "";
+    const char * hmx_mode          = "off"; // "off", "fp16" or "w8a8"
+    char         soc_model[PROP_VALUE_MAX] = "";  // ro.soc.model, "" when unknown
     uint64_t vtcm_size   = 0;
     size_t   max_vmem    = 0;
     uint32_t fence_seq   = 0;
@@ -964,8 +983,12 @@ static ggml_backend_buffer_t ggml_backend_hexagon_buffer_type_alloc_buffer(
         return nullptr;
     }
     try {
-        ggml_hexagon_shared_buffer * sbuf = new ggml_hexagon_shared_buffer(sess, size, false);
-        return ggml_backend_buffer_init(buffer_type, ggml_backend_hexagon_buffer_interface, sbuf, size);
+        auto sbuf = std::make_unique<ggml_hexagon_shared_buffer>(sess, size, false);
+        if (!opt_dma64) {
+            // no extended mappings: map now, large contiguous ranges get scarce later
+            sbuf->mmap();
+        }
+        return ggml_backend_buffer_init(buffer_type, ggml_backend_hexagon_buffer_interface, sbuf.release(), size);
     } catch (const std::exception & exc) {
         GGML_LOG_ERROR("ggml-hex: %s failed to allocate device buffer context: %s\n", dev_ctx->c_name(), exc.what());
         return nullptr;
@@ -982,8 +1005,12 @@ static ggml_backend_buffer_t ggml_backend_hexagon_host_buffer_type_alloc_buffer(
         return nullptr;
     }
     try {
-        ggml_hexagon_shared_buffer * sbuf = new ggml_hexagon_shared_buffer(sess, size, false);
-        return ggml_backend_buffer_init(buffer_type, ggml_backend_hexagon_host_buffer_interface, sbuf, size);
+        auto sbuf = std::make_unique<ggml_hexagon_shared_buffer>(sess, size, false);
+        if (!opt_dma64) {
+            // no extended mappings: map now, large contiguous ranges get scarce later
+            sbuf->mmap();
+        }
+        return ggml_backend_buffer_init(buffer_type, ggml_backend_hexagon_host_buffer_interface, sbuf.release(), size);
     } catch (const std::exception & exc) {
         GGML_LOG_ERROR("ggml-hex: %s failed to allocate host buffer context: %s\n", dev_ctx->c_name(), exc.what());
         return nullptr;
@@ -2452,6 +2479,14 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
                 }
                 this->vtcm_size = opt_vtcm_size;
             }
+            char soc[PROP_VALUE_MAX] = "";
+#if defined(__ANDROID__)
+            __system_property_get("ro.soc.model", soc);
+#endif
+            // HMX stays on here: the FP16 probe after the session starts decides; the SoC lists are its fallback.
+            this->hmx_policy_on     = ggml_hexagon_hmx_default_on(soc, this->vtcm_size) != 0;
+            this->hmx_policy_reason = ggml_hexagon_hmx_off_reason(soc, this->vtcm_size);
+            snprintf(this->soc_model, sizeof(this->soc_model), "%s", soc);
             GGML_LOG_INFO("ggml-hex: %s hwinfo: threads %u, hvx %u, hmx %u, vtcm %llu MB\n",
                           this->c_name(), this->n_threads, this->n_hvx, this->n_hmx,
                           (unsigned long long)(this->vtcm_size / (1024 * 1024)));
@@ -2536,7 +2571,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
     this->op_batch = new ggml_hexagon_opbatch(this, opt_opbatch, this->max_vmem);
 
     // Start dspqueue/opbatch processing
-    err = htp_iface_start(this->handle, this->session_id, this->queue_id, this->n_hvx, opt_nhmx, opt_vtcm_size, this->max_vmem,
+    err = htp_iface_start(this->handle, this->session_id, this->queue_id, this->n_hvx, this->n_hmx ? opt_nhmx : 0, opt_vtcm_size, this->max_vmem,
                           (uint32_t) opt_power_mode);
     if (err != 0) {
         GGML_LOG_ERROR("ggml-hex: %s failed to start session: 0x%08x\n", this->c_name(), (unsigned) err);
@@ -2545,15 +2580,64 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
     this->valid_iface = true;
     GGML_LOG_INFO("ggml-hex: %s power mode: %s\n", this->c_name(), htp_power_mode_to_str(opt_power_mode));
 
+    // HMX mode. The probe answers whether this HMX has FP16: with FP16 every HMX kernel runs; without it only the
+    // W8A8 integer kernels do (htp-kparams.cpp), so HMX needs MM_SELECT 3 there. If the probe cannot run (an older
+    // skel), the SoC lists in hex-hmx-policy.h decide. GGML_HEXAGON_NHMX set by hand wins over both.
     if (this->n_hmx > 0) {
         uint32_t fp16 = 1;
-        err = htp_iface_hmx_probe(this->handle, opt_hmx_fp16, &fp16);
-        if (err == 0) {
-            this->hmx_fp16 = opt_hmx_fp16 >= 0 ? (opt_hmx_fp16 != 0) : (fp16 != 0);
-            GGML_LOG_INFO("ggml-hex: %s HMX FP16: %s%s\n", this->c_name(), fp16 ? "yes" : "no",
-                          this->hmx_fp16 ? "" : " (integer HMX for Q4_0 matmul and attention)");
+        const int perr = htp_iface_hmx_probe(this->handle, opt_hmx_fp16, &fp16);
+        if (perr == 0) {
+            int disagree = 0;
+            this->hmx_fp16 = ggml_hexagon_hmx_fp16_decide(this->soc_model, 1, fp16 != 0, opt_hmx_fp16, &disagree) != 0;
+            if (disagree) {
+                GGML_LOG_WARN("ggml-hex: %s HMX probe says FP16 but %s is known to have no FP16 HMX: using W8A8 integer HMX\n",
+                              this->c_name(), this->soc_model);
+            }
+            GGML_LOG_INFO("ggml-hex: %s HMX FP16: %s\n", this->c_name(), this->hmx_fp16 ? "yes" : "no");
+            if (!this->hmx_fp16 && opt_mm_select < 3 && !g_nhmx_env) {
+                this->n_hmx = 0;
+                g_hmx_note  = "NPU runs without its matrix unit (HMX) on this chip: its HMX has no FP16 mode and the 8-bit kernels are switched off";
+            }
+        } else if (!g_nhmx_env && !this->hmx_policy_on) {
+            this->n_hmx = 0;
+            g_hmx_note  = this->hmx_policy_reason;
+            GGML_LOG_WARN("ggml-hex: %s HMX probe unavailable (0x%x); %s (GGML_HEXAGON_NHMX=1 turns it back on)\n",
+                          this->c_name(), (unsigned) perr, g_hmx_note);
+        } else {
+            // Probe unavailable but HMX stays on (allow-listed SoC, VTCM hint, or NHMX by hand): FP16 only where listed
+            // or forced; else W8A8 integer HMX, which is right on every HMX.
+            this->hmx_fp16 = ggml_hexagon_hmx_fp16_decide(this->soc_model, 0, 0, opt_hmx_fp16, nullptr) != 0;
+            GGML_LOG_WARN("ggml-hex: %s HMX probe unavailable (0x%x); HMX FP16 by SoC list: %s\n", this->c_name(),
+                          (unsigned) perr, this->hmx_fp16 ? "yes" : "no");
         }
     }
+    // Default text matmul: FP16 HMX where this HMX has FP16, W8A8 integer HMX where it has none (mm_select stays 3
+    // there). FP16 is closer to the CPU (S23 Ultra, KLD ctx 1024: Qwen3.5 0.8B Q4_0 0.0013 vs 0.019 with W8A8, LFM3 2B
+    // Q4_K_M 0.0037 vs 0.015). GGML_HEXAGON_MM_SELECT set by hand wins.
+    // Except v75 (SM8650, S24 family): there FP16 HMX gives LFM3 2B Q4_K_M a KLD that changes run to run (0.047,
+    // 0.018, 0.008 on S24 Ultra and S24, ctx 1024 x4) while W8A8 (0.0145) and HVX are the same on every run, so v75
+    // stays on W8A8 integer HMX. Qwen3.5 0.8B is steady on both (0.0013 FP16).
+    if (!g_mm_select_env && this->n_hmx > 0 && this->hmx_fp16 && opt_mm_select == 3) {
+        if (opt_arch == 75) {
+            GGML_LOG_INFO("ggml-hex: %s v75 (%s): default matmul stays W8A8 integer HMX (FP16 HMX is not steady here)\n",
+                          this->c_name(), this->soc_model[0] ? this->soc_model : "SoC unknown");
+        } else {
+            opt_mm_select = 2;
+        }
+    }
+    this->hmx_mode = this->n_hmx == 0 || opt_mm_select < 2 ? "off" : (this->hmx_fp16 ? "fp16" : "w8a8");
+    g_hmx_mode     = this->hmx_mode;
+
+    // What the loaded skel carries. An older skel has no htp_iface_caps (the call fails): it carries nothing.
+    {
+        uint32_t caps = 0;
+        const int cerr = htp_iface_caps(this->handle, &caps);
+        g_htp_caps     = cerr == 0 ? caps : 0;
+        GGML_LOG_INFO("ggml-hex: %s skel caps: 0x%x%s\n", this->c_name(), (unsigned) g_htp_caps,
+                      cerr == 0 ? "" : " (skel without htp_iface_caps)");
+    }
+    GGML_LOG_INFO("ggml-hex: %s HMX mode: %s (mm_select %d%s)\n", this->c_name(), this->hmx_mode, opt_mm_select,
+                  g_mm_select_env ? ", set by GGML_HEXAGON_MM_SELECT" : "");
 
     if (opt_profile) {
         htp_iface_pmu_conf pmu_conf{};
@@ -3401,6 +3485,56 @@ ggml_hexagon_registry::ggml_hexagon_registry(ggml_backend_reg_t reg) {
         devices[i].context = new ggml_backend_hexagon_device_context(i, opt_device_configs[i], &devices[i]);
     }
 
+    // llama.rn: sessions are created on demand upstream, so a configured device count
+    // that exceeds what the SoC allows only fails at first use. Probe the sessions here
+    // and truncate the device list at the first failure so callers see the real count.
+    // Each probe runs on its own thread with a bounded wait: on some SoCs (S25 Ultra, SM8750) opening a second
+    // session hangs inside dspqueue_create and never returns, which would hang every caller of the registry. A
+    // session that throws or does not answer in time ends the list there, and the reason is kept for the caller
+    // (ggml_backend_hexagon_devices_note). A session that fails cleanly keeps the ones before it. A session that
+    // does not answer turns the NPU off: on the S25 Ultra the sessions already open then fail too (dspqueue_read
+    // 0x2e, abort at the first decode). Sessions are left allocated after a hang, as a probe thread may still be
+    // inside FastRPC and tearing down an open session talks to the same stuck DSP.
+    for (size_t i = 0; i < opt_ndev; i++) {
+        auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(devices[i].context);
+        auto result  = std::make_shared<std::promise<std::string>>();
+        auto answer  = result->get_future();
+        std::thread([dev_ctx, result]() {
+            try {
+                dev_ctx->session();
+                result->set_value("");
+            } catch (const std::exception & exc) {
+                result->set_value(exc.what()[0] ? exc.what() : "session could not be created");
+            } catch (...) {
+                result->set_value("session could not be created");
+            }
+        }).detach();
+
+        std::string why;
+        bool        hung = false;
+        if (answer.wait_for(std::chrono::milliseconds(opt_probe_ms)) != std::future_status::ready) {
+            hung = true;
+            why  = "did not open within " + std::to_string(opt_probe_ms) + " ms";
+        } else {
+            why = answer.get();
+        }
+        if (why.empty()) {
+            continue;
+        }
+
+        const size_t keep = hung ? 0 : i;
+        g_dev_note = "NPU session " + std::string(dev_ctx->c_name()) + " " + why + "; using " + std::to_string(keep) +
+                     " NPU session(s)" + (keep == 0 ? ", so the NPU is off" : "");
+        GGML_LOG_WARN("ggml-hex: %s\n", g_dev_note.c_str());
+        for (size_t j = keep; j < opt_ndev; j++) {
+            if (!hung) {
+                delete static_cast<ggml_backend_hexagon_device_context *>(devices[j].context);
+            }
+            devices[j].context = nullptr;
+        }
+        opt_ndev = keep;
+        break;
+    }
 }
 
 ggml_hexagon_registry::~ggml_hexagon_registry() {
@@ -3584,6 +3718,9 @@ static void * ggml_backend_hexagon_get_proc_address(ggml_backend_reg_t reg, cons
     }
     if (strcmp(name, "ggml_backend_comm_allreduce_tensor") == 0) {
         return (void *) ggml_backend_hexagon_comm_allreduce_tensor;
+    }
+    if (strcmp(name, "ggml_backend_hexagon_devices_note") == 0) {
+        return (void *) ggml_backend_hexagon_devices_note;
     }
     return NULL;
 }
@@ -3825,8 +3962,10 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
     }
     opt_nhvx      = str_nhvx     ? strtoul(str_nhvx, NULL, 0)             : opt_nhvx;
     opt_nhmx      = str_nhmx     ? atoi(str_nhmx)                         : opt_nhmx;
+    g_nhmx_env    = str_nhmx != nullptr;
     opt_vtcm_size = str_vtcm_size ? parse_size(str_vtcm_size)                 : opt_vtcm_size;
     opt_mm_select = str_mm_select ? atoi(str_mm_select)                   : opt_mm_select;
+    g_mm_select_env = str_mm_select != nullptr;
     opt_mm_fwht   = str_mm_fwht   ? atoi(str_mm_fwht)                     : opt_mm_fwht;
     opt_fa_select = str_fa_select ? atoi(str_fa_select)                   : opt_fa_select;
     opt_fa_split  = str_fa_split  ? atoi(str_fa_split)                   : opt_fa_split;
@@ -3858,6 +3997,10 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
     opt_hostbuf = str_hostbuf ? atoi(str_hostbuf) != 0 : opt_hostbuf;
 
     // Parse device configuration
+    const char * str_probe_ms = getenv("GGML_HEXAGON_PROBE_MS");
+    if (str_probe_ms && atoi(str_probe_ms) > 0) {
+        opt_probe_ms = atoi(str_probe_ms);
+    }
     const char * str_devices  = getenv("GGML_HEXAGON_DEVICES");
     if (!str_devices && str_ndev && str_ndev[0] != '\0') {
         GGML_LOG_WARN("DEPRECATED: GGML_HEXAGON_NDEV is deprecated. use GGML_HEXAGON_DEVICES instead\n");
@@ -4110,3 +4253,8 @@ ggml_backend_reg_t ggml_backend_hexagon_reg(void) {
 }
 
 GGML_BACKEND_DL_IMPL(ggml_backend_hexagon_reg)
+
+const char * ggml_backend_hexagon_note(void) { return g_hmx_note; }
+const char * ggml_backend_hexagon_devices_note(void) { return g_dev_note.c_str(); }
+const char * ggml_backend_hexagon_hmx_mode(void) { return g_hmx_mode; }
+bool ggml_backend_hexagon_hvx_q8_scale_f32(void) { return (g_htp_caps & HTP_CAP_HVX_Q8_SCALE_F32) != 0; }
